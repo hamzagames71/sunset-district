@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Sunset District</title>
+<meta name="claude:search" content="A 3D open city driving and walking game at golden hour. Walk the streets, get into a red sports car and drive between towers and houses. Works with keyboard or touch.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;user-select:none;-webkit-user-select:none}
+html,body{height:100%;overflow:hidden;background:#2b2350;color:#fff3df;font:15px system-ui,sans-serif}
+canvas{position:fixed;inset:0;touch-action:none}
+[hidden]{display:none!important}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;gap:16px;padding:8vmin;padding-bottom:calc(8vmin + env(safe-area-inset-bottom));background:linear-gradient(20deg,#1c1640ee 20%,#1c164000 75%)}
+h1{font:800 clamp(38px,9vw,96px)/1 Unbounded,sans-serif;color:#ffc56b}
+button{font:500 15px Unbounded,sans-serif;border:0;border-radius:40px;padding:14px 28px;background:#ff6b57;color:#fff;cursor:pointer;touch-action:none}
+small{opacity:.8;line-height:1.7;max-width:60ch}
+#info{position:fixed;left:16px;top:calc(14px + env(safe-area-inset-top));text-shadow:0 1px 4px #000;font:500 13px Unbounded,sans-serif;line-height:1.8}
+#pause{position:fixed;right:12px;top:calc(12px + env(safe-area-inset-top));padding:10px 18px;background:#1c1640cc}
+#use,#brake{position:fixed;right:20px;bottom:calc(30px + env(safe-area-inset-bottom))}
+#brake{bottom:calc(96px + env(safe-area-inset-bottom))}
+#stick{position:fixed;left:22px;bottom:calc(26px + env(safe-area-inset-bottom));width:120px;height:120px;border-radius:50%;background:#fff3;touch-action:none}
+#stick i{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:#fff3df}
+#load{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:20px;text-align:center;background:#1c1640;padding:20px}
+#bar{width:min(260px,70vw);height:8px;border-radius:8px;background:#fff2;overflow:hidden}
+#bar i{display:block;height:100%;background:#ffc56b;animation:fill 1.2s forwards}
+@keyframes fill{from{width:5%}to{width:100%}}
+#row{display:flex;flex-wrap:wrap;gap:10px}
+@media(max-height:500px){#menu{gap:8px;padding:16px}h1{font-size:34px}}
+@media(hover:hover) and (pointer:fine){#stick{display:none}}
+</style>
+</head><body>
+<canvas id="c"></canvas>
+<div id="load"><h1>Sunset<br>District</h1><div id="bar"><i></i></div><p id="loadmsg">Building the city…</p></div>
+<div id="menu"><h1>Sunset<br>District</h1><p id="msg">Collect all 10 gold rings as fast as you can. The red car helps.</p>
+<div id="row"><button id="play">Play</button><button id="restart">Restart mission</button><button id="sound">Sound on</button></div>
+<small>PC: WASD or arrows to move, E to enter or leave the car, Space to brake, drag to look, Esc to pause.<br>Phone: left stick to move, drag the screen to look.</small></div>
+<div id="hud" hidden><div id="info"></div><button id="pause">Pause</button>
+<div id="stick"><i></i></div><button id="use">Enter car</button><button id="brake">Brake</button></div>
+<script onerror="document.getElementById('loadmsg').textContent='Could not load the 3D engine. Check your internet and reload.'" src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// City layout: roads, towers, houses, garages, parking.
+const CELL = 44, ROAD = 12, N = 4, HALF = CELL * N / 2;
+const solids = []; // {x,z,w,d} half sizes, used for collision
+
+const mat = c => new THREE.MeshLambertMaterial({ color: c });
+function box(parent, w, h, d, material, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  m.position.set(x, y, z); m.castShadow = m.receiveShadow = true;
+  parent.add(m); return m;
+}
+function solid(x, z, w, d) { solids.push({ x, z, w: w / 2, d: d / 2 }); }
+function blocked(x, z, r) {
+  if (Math.abs(x) > HALF + 5 || Math.abs(z) > HALF + 5) return true;
+  return solids.some(s => Math.abs(x - s.x) < s.w + r && Math.abs(z - s.z) < s.d + r);
+}
+const textures = {};
+function windows(base) {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'); g.fillStyle = base; g.fillRect(0, 0, 64, 64);
+  for (let x = 4; x < 64; x += 16) for (let y = 4; y < 64; y += 16) {
+    g.fillStyle = Math.random() < .3 ? '#ffd98a' : '#35496e'; g.fillRect(x, y, 9, 10);
+  }
+  return c;
+}
+function tower(scene, x, z, w, h, color) {
+  const t = (textures[color] || (textures[color] = new THREE.CanvasTexture(windows(color)))).clone();
+  t.needsUpdate = true;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(w / 7, h / 9);
+  const side = new THREE.MeshLambertMaterial({ map: t }), top = mat(0x4a4560);
+  box(scene, w, h, w, [side, side, top, top, side, side], x, h / 2, z);
+  box(scene, w * .4, 2, w * .4, top, x, h + 1, z);
+  solid(x, z, w, w);
+}
+function house(scene, x, z, color) {
+  box(scene, 8, 4.5, 7, mat(color), x, 2.25, z);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(6.2, 3, 4), mat(0x9c3f3a));
+  roof.position.set(x, 6, z); roof.rotation.y = Math.PI / 4; roof.castShadow = true; scene.add(roof);
+  box(scene, 1.4, 2.6, .2, mat(0x5a3825), x, 1.3, z + 3.55);
+  box(scene, 5, 3.2, 6, mat(0xe8dcc8), x + 6.5, 1.6, z);
+  box(scene, 4, 2.5, .2, mat(0x6d6a75), x + 6.5, 1.25, z + 3.05); // garage door
+  solid(x, z, 8, 7); solid(x + 6.5, z, 5, 6);
+}
+function tree(scene, x, z) {
+  box(scene, .5, 2, .5, mat(0x6b4a32), x, 1, z);
+  const top = new THREE.Mesh(new THREE.IcosahedronGeometry(1.7), mat(0x3f8a5a));
+  top.position.set(x, 3.2, z); top.castShadow = true; scene.add(top);
+  solid(x, z, .7, .7);
+}
+function buildCity(scene) {
+  box(scene, CELL * N + 24, 1, CELL * N + 24, mat(0x3b3a46), 0, -.5, 0);
+  const colors = ['#c9b6a6', '#7fa3b8', '#d98e73', '#8c86ad', '#e3d3b0'];
+  const line = mat(0xf5d27a);
+  for (let i = 0; i <= N; i++) {
+    const p = -HALF + i * CELL;
+    for (let q = -HALF; q < HALF; q += 7) {
+      for (const [w, d, x, z] of [[.25, 3, p, q + 2], [3, .25, q + 2, p]])
+        box(scene, w, .02, d, line, x, .02, z).castShadow = false;
+    }
+  }
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    const x = -HALF + CELL * (i + .5), z = -HALF + CELL * (j + .5);
+    const home = j === N - 1, park = i === 1 && j === 1;
+    box(scene, CELL - ROAD, .2, CELL - ROAD, mat(home || park ? 0x6f9a62 : 0xaaa4a8), x, .02, z);
+    if (park) { for (let k = 0; k < 9; k++) tree(scene, x - 10 + (k % 3) * 10, z - 10 + Math.floor(k / 3) * 10); }
+    else if (home) { house(scene, x - 5, z - 6, [0xf2e2c4, 0xbfd8d2, 0xf0b9a0, 0xd5c6e8][i]); tree(scene, x - 12, z + 10); }
+    else for (const [dx, dz] of [[-7, -7], [7, 7], [-7, 7], [7, -7]])
+      tower(scene, x + dx, z + dz, 10, 10 + Math.random() * (i === 2 ? 45 : 26), colors[Math.floor(Math.random() * 5)]);
+  }
+}
+</script>
+<script>
+// Player character and sports car.
+function makePlayer() {
+  const g = new THREE.Group(), limbs = [];
+  box(g, .8, 1, .45, mat(0x2fb6a8), 0, 1.5, 0);
+  box(g, .5, .5, .5, mat(0xc98d66), 0, 2.3, 0);
+  box(g, .54, .18, .54, mat(0x2a1c18), 0, 2.6, 0);
+  for (const [x, y, c] of [[-.22, 1, 0x2d3561], [.22, 1, 0x2d3561], [-.54, 1.95, 0xc98d66], [.54, 1.95, 0xc98d66]]) {
+    const pivot = new THREE.Group(); pivot.position.set(x, y, 0); g.add(pivot);
+    box(pivot, .28, .95, .3, mat(c), 0, -.47, 0); limbs.push(pivot);
+  }
+  return { mesh: g, limbs, step: 0 };
+}
+function makeCar(color) {
+  const g = new THREE.Group(), wheels = [];
+  const paint = new THREE.MeshPhongMaterial({ color, shininess: 110, specular: 0xffffff });
+  box(g, 2.2, .55, 4.6, paint, 0, .75, 0);
+  box(g, 1.8, .55, 2, mat(0x1d2a44), 0, 1.25, -.35);
+  box(g, 1.84, .1, 1.3, paint, 0, 1.56, -.45);
+  box(g, 2.2, .1, .4, paint, 0, 1.35, -2.15); // spoiler
+  for (const x of [-.7, .7]) {
+    box(g, .5, .18, .08, new THREE.MeshBasicMaterial({ color: 0xfff6cc }), x, .82, 2.32);
+    box(g, .5, .18, .08, new THREE.MeshBasicMaterial({ color: 0xff2a2a }), x, .82, -2.32);
+  }
+  const tyre = new THREE.CylinderGeometry(.48, .48, .4, 16); tyre.rotateZ(Math.PI / 2);
+  for (const x of [-1.1, 1.1]) for (const z of [-1.5, 1.5]) {
+    const w = new THREE.Mesh(tyre, mat(0x15151a)); w.position.set(x, .48, z); w.castShadow = true;
+    box(w, .42, .5, .12, mat(0xd8d8e0), 0, 0, 0); g.add(w); wheels.push(w);
+  }
+  return { mesh: g, wheels, speed: 0, heading: 0 };
+}
+// A car is long, so test three circles along its body.
+function carBlocked(x, z, h) {
+  return [-1.5, 0, 1.5].some(o => blocked(x + Math.sin(h) * o, z + Math.cos(h) * o, 1.15));
+}
+</script>
+<script>
+// Traffic, pedestrians, star mission and engine sound.
+const traffic = [], peds = [], stars = [];
+let got = 0, clock = 0, audio, osc, vol, muted = false;
+function makeExtras(scene) {
+  [0x3d7bd9, 0xf2c14e, 0xf4f4f4, 0x7a4fc0, 0x2fa56b, 0x222233].forEach((c, i) => {
+    const t = makeCar(c);
+    Object.assign(t, { flat: i % 2 === 0, lane: i < 4 ? -44 : 44, dir: i % 4 < 2 ? 1 : -1, t: i * 29 - 80 });
+    scene.add(t.mesh); traffic.push(t);
+  });
+  for (let i = 0; i < 12; i++) {
+    const p = makePlayer();
+    p.mesh.children[0].material = mat([0xe85d75, 0x5d8be8, 0xf0a040, 0x8ac060][i % 4]);
+    Object.assign(p, { cx: -66 + (i % 4) * 44, cz: -66 + Math.floor(i / 4) * 44, d: i * 11 });
+    scene.add(p.mesh); peds.push(p);
+  }
+  const geo = new THREE.TorusGeometry(1, .28, 8, 20), gold = new THREE.MeshBasicMaterial({ color: 0xffd23f });
+  [[0, -22], [0, -66], [44, 0], [-44, 22], [-22, 44], [66, -44], [88, 22], [-88, -30], [20, 88], [-44, -88]].forEach(([x, z]) => {
+    const s = new THREE.Mesh(geo, gold); s.position.set(x, 1.6, z); scene.add(s); stars.push(s);
+  });
+}
+function hitsTraffic(x, z, r) {
+  return traffic.some(t => Math.hypot(x - t.mesh.position.x, z - t.mesh.position.z) < r);
+}
+function updateExtras(dt, avoid) {
+  for (const t of traffic) {
+    const at = s => { // right-hand lane position
+      const side = 3 * t.dir;
+      return t.flat ? [s, t.lane + side] : [t.lane - side, s];
+    };
+    const [ax, az] = at(t.t + t.dir * 6);
+    if (!avoid.some(a => Math.hypot(a.x - ax, a.z - az) < 4)) t.t += t.dir * 9 * dt;
+    if (Math.abs(t.t) > HALF) t.t = -Math.sign(t.t) * HALF;
+    const [x, z] = at(t.t);
+    t.mesh.position.set(x, 0, z);
+    t.mesh.rotation.y = t.flat ? t.dir * Math.PI / 2 : t.dir > 0 ? 0 : Math.PI;
+    t.wheels.forEach(w => w.rotation.x += dt * 18);
+  }
+  for (const p of peds) {
+    p.d = (p.d + dt * 2) % 120; p.step += dt * 6;
+    const side = Math.floor(p.d / 30), o = p.d % 30 - 15;
+    const [x, z] = [[o, -15], [15, o], [-o, 15], [-15, -o]][side];
+    p.mesh.position.set(p.cx + x, 0, p.cz + z);
+    p.mesh.rotation.y = [Math.PI / 2, 0, -Math.PI / 2, Math.PI][side];
+    p.limbs.forEach((l, i) => l.rotation.x = (i === 0 || i === 3 ? .5 : -.5) * Math.sin(p.step));
+  }
+}
+function updateStars(dt, pos) {
+  if (got < stars.length) clock += dt;
+  for (const s of stars) {
+    s.rotation.y += dt * 2;
+    if (s.visible && Math.hypot(s.position.x - pos.x, s.position.z - pos.z) < 3) { s.visible = false; got++; beep(); }
+  }
+}
+function restartMission() { got = 0; clock = 0; stars.forEach(s => s.visible = true); }
+function startAudio() {
+  const A = window.AudioContext || window.webkitAudioContext;
+  if (!A) return;
+  if (!audio) {
+    audio = new A(); osc = audio.createOscillator(); vol = audio.createGain();
+    osc.type = 'triangle'; vol.gain.value = 0; osc.connect(vol).connect(audio.destination); osc.start();
+  }
+  audio.resume();
+}
+function engine(on, speed) {
+  if (!audio) return;
+  osc.frequency.value = 55 + Math.abs(speed) * 5;
+  vol.gain.value = on && !muted ? .06 : 0;
+}
+function beep() {
+  if (!audio || muted) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.frequency.value = 880; g.gain.value = .12;
+  g.gain.exponentialRampToValueAtTime(.001, audio.currentTime + .3);
+  o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + .3);
+}
+</script>
+<script>
+// Keyboard, touch joystick and camera drag.
+const input = { x: 0, y: 0, brake: false, yaw: Math.PI, keys: {} };
+const $ = id => document.getElementById(id);
+const stick = $('stick'), knob = stick.firstElementChild;
+let stickId = null, dragId = null, dragX = 0;
+
+function moveStick(e) {
+  const r = stick.getBoundingClientRect();
+  let x = (e.clientX - r.left - 60) / 45, y = (e.clientY - r.top - 60) / 45;
+  const l = Math.max(1, Math.hypot(x, y)); x /= l; y /= l;
+  input.x = x; input.y = -y; knob.style.transform = `translate(${x * 35}px,${y * 35}px)`;
+}
+function resetInput() {
+  input.keys = {}; input.x = input.y = 0; input.brake = false;
+  stickId = dragId = null; knob.style.transform = '';
+}
+stick.onpointerdown = e => { stickId = e.pointerId; stick.setPointerCapture(stickId); moveStick(e); };
+stick.onpointermove = e => { if (e.pointerId === stickId) moveStick(e); };
+stick.onpointerup = stick.onpointercancel = () => { stickId = null; input.x = input.y = 0; knob.style.transform = ''; };
+$('c').onpointerdown = e => { dragId = e.pointerId; dragX = e.clientX; $('c').setPointerCapture(dragId); };
+$('c').onpointermove = e => { if (e.pointerId === dragId) { input.yaw -= (e.clientX - dragX) * .006; dragX = e.clientX; } };
+$('c').onpointerup = $('c').onpointercancel = () => dragId = null;
+$('brake').onpointerdown = () => input.brake = true;
+$('brake').onpointerup = $('brake').onpointercancel = $('brake').onpointerleave = () => input.brake = false;
+addEventListener('keydown', e => {
+  input.keys[e.code] = true;
+  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+});
+addEventListener('keyup', e => input.keys[e.code] = false);
+addEventListener('blur', resetInput);
+function axis(pos, neg, pos2, neg2) {
+  return (input.keys[pos] || input.keys[pos2] ? 1 : 0) - (input.keys[neg] || input.keys[neg2] ? 1 : 0);
+}
+</script>
+<script>
+// Scene, game loop, driving, camera and menu.
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, matchMedia('(pointer:coarse)').matches ? 1.25 : 1.75));
+renderer.shadowMap.enabled = true;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf2a98a);
+scene.fog = new THREE.Fog(0xf2a98a, 60, 220);
+const camera = new THREE.PerspectiveCamera(65, 1, .1, 400);
+scene.add(new THREE.HemisphereLight(0xbcc8ff, 0x57404a, .75));
+const sun = new THREE.DirectionalLight(0xffc88a, .95);
+sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, far: 160 });
+scene.add(sun, sun.target);
+
+buildCity(scene);
+const player = makePlayer(), car = makeCar(0xe8262f);
+player.mesh.position.set(4, 0, 12); car.mesh.position.set(3, 0, 4);
+scene.add(player.mesh, car.mesh);
+makeExtras(scene);
+let driving = false, playing = false, last = 0;
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+const near = () => player.mesh.position.distanceTo(car.mesh.position) < 4.5;
+function toggleCar() {
+  const p = player.mesh.position, c = car.mesh.position, h = car.heading;
+  if (driving) {
+    if (Math.abs(car.speed) > 3) return;
+    for (const side of [1, -1]) {
+      const x = c.x + Math.cos(h) * 2.2 * side, z = c.z - Math.sin(h) * 2.2 * side;
+      if (!blocked(x, z, .5)) { p.set(x, 0, z); driving = false; car.speed = 0; break; }
+    }
+  } else if (near()) { driving = true; input.yaw = h; }
+  player.mesh.visible = !driving;
+}
+function walk(dt, mx, my) {
+  const p = player.mesh.position, l = Math.max(1, Math.hypot(mx, my)), s = 8 * dt / l;
+  const dx = (Math.sin(input.yaw) * my - Math.cos(input.yaw) * mx) * s;
+  const dz = (Math.cos(input.yaw) * my + Math.sin(input.yaw) * mx) * s;
+  const onCar = (x, z) => {
+    const ox = x - car.mesh.position.x, oz = z - car.mesh.position.z, h = car.heading;
+    return Math.abs(ox * Math.sin(h) + oz * Math.cos(h)) < 2.7 && Math.abs(ox * Math.cos(h) - oz * Math.sin(h)) < 1.5;
+  };
+  if (!blocked(p.x + dx, p.z, .5) && !onCar(p.x + dx, p.z)) p.x += dx;
+  if (!blocked(p.x, p.z + dz, .5) && !onCar(p.x, p.z + dz)) p.z += dz;
+  if (dx || dz) { player.mesh.rotation.y = Math.atan2(dx, dz); player.step += dt * 11; }
+  const swing = dx || dz ? Math.sin(player.step) * .7 : 0;
+  player.limbs.forEach((limb, i) => limb.rotation.x = (i === 0 || i === 3 ? 1 : -1) * swing);
+}
+function drive(dt, steer, gas) {
+  const c = car.mesh.position;
+  car.speed += gas * (gas * car.speed < 0 ? 40 : 18) * dt;
+  car.speed *= Math.pow(input.brake || input.keys.Space ? .04 : .65, dt);
+  car.speed = Math.max(-9, Math.min(32, car.speed));
+  const h = car.heading - steer * dt * 2.2 * Math.max(-1, Math.min(1, car.speed / 9));
+  const x = c.x + Math.sin(h) * car.speed * dt, z = c.z + Math.cos(h) * car.speed * dt;
+  if (carBlocked(x, z, h) || hitsTraffic(x, z, 3.4) && !hitsTraffic(c.x, c.z, 3.4)) car.speed *= -.25;
+  else {
+    if (dragId === null) input.yaw += Math.atan2(Math.sin(h - input.yaw), Math.cos(h - input.yaw)) * Math.min(1, dt * 3);
+    c.x = x; c.z = z; car.heading = h; car.mesh.rotation.y = h;
+  }
+  car.wheels.forEach(w => w.rotation.x += car.speed * dt / .48);
+}
+function follow(target) {
+  const dist = driving ? 11 : 8, height = driving ? 5 : 4.5;
+  let k = 1; // pull the camera in when a building is in the way
+  k = .2;
+  for (let t = .2; t <= 1; t += .1) {
+    const x = target.x - Math.sin(input.yaw) * dist * t, z = target.z - Math.cos(input.yaw) * dist * t;
+    if (blocked(x, z, .3)) break;
+    k = t;
+  }
+  camera.position.set(target.x - Math.sin(input.yaw) * dist * k, height + (1 - k) * 4, target.z - Math.cos(input.yaw) * dist * k);
+  camera.lookAt(target.x, 1.8, target.z);
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!$('load').hidden && now > 1300) $('load').hidden = true;
+  const dt = Math.min(.05, (now - last) / 1000 || 0); last = now;
+  if (playing) {
+    const mx = input.x || axis('KeyD', 'KeyA', 'ArrowRight', 'ArrowLeft');
+    const my = input.y || axis('KeyW', 'KeyS', 'ArrowUp', 'ArrowDown');
+    if (driving) drive(dt, mx, my); else walk(dt, mx, my);
+    const me = (driving ? car : player).mesh.position;
+    updateExtras(dt, [me, car.mesh.position]); updateStars(dt, me);
+  }
+  const target = (driving ? car : player).mesh.position;
+  if ($('hud').hidden && $('play').textContent === 'Play') {
+    const a = now * .00008;
+    camera.position.set(Math.sin(a) * 70, 34, Math.cos(a) * 70); camera.lookAt(0, 6, 0);
+  } else follow(target);
+  sun.position.set(target.x - 40, 50, target.z + 30); sun.target.position.copy(target);
+  $('use').hidden = driving ? Math.abs(car.speed) > 3 : !near();
+  $('use').textContent = driving ? 'Exit car' : 'Enter car';
+  $('brake').hidden = !driving;
+  engine(playing && driving, car.speed);
+  const best = load(), done = got === stars.length;
+  if (done && (!best || clock < best)) save(clock);
+  $('info').innerText = (done ? 'All rings collected in ' : 'Rings ' + got + '/10, time ') + clock.toFixed(0) + ' s' +
+    (best ? '\nBest ' + best.toFixed(0) + ' s' : '') + (driving ? '\n' + Math.round(Math.abs(car.speed) * 3.6) + ' km/h' : '');
+  renderer.render(scene, camera);
+}
+function load() { try { return +localStorage.getItem('best') || 0; } catch { return 0; } }
+function save(v) { try { localStorage.setItem('best', v); } catch {} }
+function setPlaying(on) {
+  if (!on) engine(false, 0);
+  playing = on; resetInput(); $('menu').hidden = on; $('hud').hidden = !on;
+  if (!on) { $('play').textContent = 'Resume'; $('msg').textContent = 'Game paused.'; }
+}
+$('play').onclick = () => { $('play').blur(); startAudio(); setPlaying(true); };
+$('restart').onclick = () => { restartMission(); $('msg').textContent = 'Mission restarted.'; };
+$('sound').onclick = () => { muted = !muted; $('sound').textContent = muted ? 'Sound off' : 'Sound on'; };
+document.addEventListener('visibilitychange', () => { if (document.hidden && playing) setPlaying(false); });
+$('pause').onclick = () => setPlaying(false);
+$('use').onpointerdown = e => { e.preventDefault(); toggleCar(); };
+addEventListener('keydown', e => {
+  if (e.repeat) return;
+  if (!playing) { if (e.code === 'Escape' && $('play').textContent === 'Resume') setPlaying(true); return; }
+  if (e.code === 'KeyE') toggleCar();
+  if (e.code === 'Escape') setPlaying(false);
+});
+requestAnimationFrame(frame);
+</script>
+</body></html>
